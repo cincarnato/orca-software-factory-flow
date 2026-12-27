@@ -1,0 +1,41 @@
+{
+  "name": "orca-software-factory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "sf-events": "./src/cli.ts"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "demo": "npm run build && node src/runtime/main.ts --demo",
+    "start": "node --env-file-if-exists=.env src/runtime/main.ts",
+    "build": "vite build && node scripts/package-plugin.mjs",
+    "package": "npm run build && tar -C dist -czf dist/software-factory-orca.tar.gz plugin",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.ts",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.10",
+    "lucide-vue-next": "^1.0.0",
+    "markdown-it": "^15.2.1",
+    "vue": "^3.5.48",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^26.6.12",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.6",
+    "vue-tsc": "^3.4.5"
+  }
+}
