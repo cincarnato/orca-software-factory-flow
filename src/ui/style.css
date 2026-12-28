@@ -158,9 +158,14 @@ dialog::backdrop { background: #080b12a0; }
 .reader { width: min(540px,100vw); height: 100dvh; max-height: 100dvh; max-width: 100vw; margin: 0 0 0 auto; padding: 0; outline: none; }
 .reader[open] { display: flex; flex-direction: column; }
 .reader-expanded { width: min(1120px,100vw); }
-.reader-head { display: flex; justify-content: space-between; align-items: start; gap: 8px; padding: 14px; }
+.reader-head { position: relative; display: flex; justify-content: space-between; align-items: start; gap: 8px; padding: 14px; }
 .reader-head h2 { overflow-wrap: anywhere; }
 .reader-head p { color: var(--muted); font-size: 11px; }
+.reader-tab-options { position: absolute; z-index: 1; inset-inline-end: 14px; top: calc(100% - 7px); min-width: 158px; padding: 4px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); box-shadow: 0 8px 20px #0004; }
+.reader-tab-options label { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+.reader-tab-options label:hover { background: var(--raised); }
+.reader-tab-options input { margin: 0; accent-color: var(--blue); }
+.drawer-actions button[aria-expanded=true] { color: var(--blue); border-color: var(--blue); }
 .drawer-tabs { display: flex; gap: 2px; flex: 0 0 auto; padding-inline: 8px; border-bottom: 1px solid var(--edge); overflow-x: auto; }
 .drawer-tabs button { flex: 1; white-space: nowrap; border: 0; background: none; font-size: 12px; color: var(--muted); border-bottom: 2px solid transparent; padding: 8px 5px; }
 .drawer-tabs button[aria-pressed=true] { color: var(--blue); border-bottom-color: var(--blue); }

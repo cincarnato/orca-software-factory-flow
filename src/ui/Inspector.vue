@@ -1,15 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
-import { ChevronDown, Clipboard, Expand, Minimize, Search, X } from 'lucide-vue-next';
+import { ChevronDown, Clipboard, Expand, Minimize, Search, SlidersHorizontal, X } from 'lucide-vue-next';
 import type { Intervention, Message, WorkerView } from '../shared/model.ts';
 import { technicalState } from '../shared/correlate.ts';
-import { confidenceLabel, date, duration, labels } from './display.ts';
+import { confidenceLabel, date, duration, interventionTabs, labels } from './display.ts';
+import type { InterventionTab } from './display.ts';
 import StatusBadge from './StatusBadge.vue';
 import Markdown from './Markdown.vue';
 
-const props = defineProps<{ intervention?: Intervention; message?: Message; worker?: WorkerView; desired?: string; from?: string; to?: string; visible: boolean }>();
-const emit = defineEmits<{ close: []; worker: [WorkerView] }>();
+const props = defineProps<{
+  intervention?: Intervention; message?: Message; worker?: WorkerView; desired?: InterventionTab;
+  from?: string; to?: string; visible: boolean; visibleTabs: InterventionTab[];
+}>();
+const emit = defineEmits<{ close: []; worker: [WorkerView]; toggleTab: [InterventionTab] }>();
 const dialog = ref<HTMLDialogElement>();
+const tabsButton = ref<HTMLButtonElement>();
+const showTabOptions = ref(false);
 const tab = ref('Entrada'), raw = ref(false), expanded = ref(false), query = ref(''), match = ref(0), feedback = ref('');
 const current = computed(() => props.message ?? (tab.value === 'Salida' ? props.intervention?.output : props.intervention?.input));
 const text = computed(() => props.worker ? tab.value === 'Entrada' ? props.worker.input : props.worker.output : current.value?.body);
@@ -18,8 +24,7 @@ const selected = ref<string>();
 const conversationMessage = computed(() => assigned.value.find(m => m.id === selected.value));
 const reading = computed(() => tab.value === 'Conversación' ? conversationMessage.value?.body : text.value);
 const related = computed(() => props.intervention?.workers ?? []);
-const tabs = computed(() => props.worker ? ['Entrada', 'Salida', 'Metadatos'] : props.message ? ['Mensaje', 'Metadatos'] :
-  ['Entrada', 'Salida', 'Conversación', 'Workers', 'Metadatos']);
+const tabs = computed<string[]>(() => props.worker ? ['Entrada', 'Salida', 'Metadatos'] : props.message ? ['Mensaje', 'Metadatos'] : props.visibleTabs);
 const title = computed(() => props.worker?.title || props.intervention?.agent || props.message?.subject || 'Detalle');
 const matches = computed(() => {
   const value = reading.value ?? '';
@@ -61,13 +66,21 @@ watch([
 ], async () => {
   tab.value = props.desired && tabs.value.includes(props.desired) ? props.desired : tabs.value[0];
   selected.value = assigned.value[0]?.id;
+  showTabOptions.value = false;
   raw.value = false; query.value = ''; feedback.value = '';
   await nextTick();
   if (props.visible && !dialog.value?.open) dialog.value?.showModal();
   if (!props.visible && dialog.value?.open) dialog.value.close();
 }, { immediate: true });
+watch(tabs, available => { if (!available.includes(tab.value)) tab.value = available[0]; });
 watch(query, () => { match.value = 0; });
 watch(tab, () => { query.value = ''; feedback.value = ''; });
+function cancel() {
+  if (showTabOptions.value) {
+    showTabOptions.value = false;
+    tabsButton.value?.focus();
+  } else emit('close');
+}
 async function nextMatch() {
   if (!count.value) return;
   match.value = (match.value + 1) % count.value;
@@ -81,10 +94,22 @@ async function copy() {
 }
 </script>
 <template>
-  <dialog ref="dialog" class="reader" :class="{ 'reader-expanded': expanded }" aria-labelledby="reader-title" @cancel.prevent="emit('close')">
+  <dialog ref="dialog" class="reader" :class="{ 'reader-expanded': expanded }" aria-labelledby="reader-title"
+    @cancel.prevent="cancel" @click="showTabOptions = false">
     <div class="reader-head">
       <div><h2 id="reader-title">{{ title }}</h2><p v-if="from || to">{{ from }} → {{ to }}</p><p v-if="intervention">Intervención {{ intervention.number }} · {{ confidenceLabel[intervention.confidence] }}</p></div>
       <div class="drawer-actions">
+        <button v-if="intervention" ref="tabsButton" class="icon-button" aria-label="Configurar pestañas"
+          aria-controls="reader-tab-options" :aria-expanded="showTabOptions" title="Configurar pestañas" @click.stop="showTabOptions = !showTabOptions">
+          <SlidersHorizontal :size="16" />
+        </button>
+        <div v-show="showTabOptions" id="reader-tab-options" class="reader-tab-options" role="group" aria-label="Pestañas visibles" @click.stop>
+          <label v-for="item in interventionTabs" :key="item">
+            <input type="checkbox" :checked="visibleTabs.includes(item)" :disabled="visibleTabs.length === 1 && visibleTabs[0] === item"
+              @change="emit('toggleTab', item)">
+            {{ item }}
+          </label>
+        </div>
         <button class="icon-button" :aria-label="expanded ? 'Restaurar panel' : 'Expandir panel'" @click="expanded = !expanded"><component :is="expanded ? Minimize : Expand" :size="16" /></button>
         <button class="icon-button" aria-label="Cerrar detalle" @click="emit('close')"><X :size="18" /></button>
       </div>
@@ -100,7 +125,7 @@ async function copy() {
         <details v-if="message?.payload"><summary>Payload original</summary><pre class="raw-message">{{ message.payload }}</pre></details>
       </template>
       <template v-else-if="tab === 'Workers'">
-        <p v-if="!related.length" class="muted">Sin workers relacionados con evidencia suficiente.</p>
+        <p v-if="!related.length" class="muted">No se encontraron tareas delegadas de Orca vinculadas a esta intervención.</p>
         <button v-for="item in related" :key="item.id" class="worker-row" @click="emit('worker', item)"><span><strong>{{ item.title ?? item.id }}</strong><small>{{ item.model ?? item.provider ?? 'Modelo no disponible' }} · {{ item.confidence ? confidenceLabel[item.confidence] : 'Sin asociación' }}</small></span><StatusBadge :status="technicalState(item.state) ?? 'unknown'" /></button>
       </template>
       <template v-else>

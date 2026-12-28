@@ -30,11 +30,35 @@ test('salida completa con Markdown, búsqueda, y workers con terminal reutilizad
   await drawer.getByRole('searchbox', { name: 'Buscar dentro del mensaje' }).fill('');
   await drawer.getByRole('button', { name: 'Expandir panel' }).click();
   await page.screenshot({ path: 'docs/screenshots/lector.png' });
-  await drawer.getByRole('button', { name: 'Workers', exact: true }).click();
+  const workersTab = drawer.getByRole('button', { name: 'Workers', exact: true });
+  const optionsButton = drawer.getByRole('button', { name: 'Configurar pestañas' });
+  const options = drawer.getByRole('group', { name: 'Pestañas visibles' });
+  const workersOption = options.getByRole('checkbox', { name: 'Workers' });
+  await expect(workersTab).toHaveCount(0);
+  await optionsButton.click();
+  await expect(workersOption).not.toBeChecked();
+  await workersOption.check();
+  await expect(drawer.getByRole('button', { name: 'Salida', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(optionsButton).toBeFocused();
+  await workersTab.click();
   await expect(drawer.locator('.worker-row')).toHaveCount(2);
+  await optionsButton.click();
+  await workersOption.uncheck();
+  await expect(drawer.getByRole('button', { name: 'Entrada', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await workersOption.check();
+  await options.getByRole('checkbox', { name: 'Entrada' }).uncheck();
+  await expect(drawer.getByRole('button', { name: 'Salida', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await optionsButton.click();
+  await workersTab.click();
   await drawer.getByRole('button', { name: /regresión/ }).click();
   await drawer.getByRole('button', { name: 'Metadatos' }).click();
   await expect(drawer.getByText('ctx_qa_two', { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: /Validar integración y despliegue/ }).click();
+  await expect(qa.getByRole('button', { name: 'Entrada', exact: true })).toHaveCount(0);
+  await qa.getByRole('button', { name: /Workers · 2/ }).click();
+  await expect(workersTab).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('comunicaciones, navegación y tema claro en panel angosto', async ({ page }) => {

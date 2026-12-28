@@ -14,6 +14,8 @@ export const icons = {
 export const confidenceLabel: Record<Confidence, string> = {
   confirmed: 'Confirmada', inferred: 'Inferida', ambiguous: 'Ambigua', unassociated: 'Sin asociar',
 };
+export const interventionTabs = ['Entrada', 'Salida', 'Conversación', 'Workers', 'Metadatos'] as const;
+export type InterventionTab = typeof interventionTabs[number];
 
 const dateTime = new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 export const date = (value?: number | null) => value ? dateTime.format(value) : 'No disponible';

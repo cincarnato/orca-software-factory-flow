@@ -5,7 +5,7 @@
   "execution": "trusted-worker",
   "id": "software-factory",
   "name": "Software Factory",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Supervisá tickets, intervenciones y revisiones de agentes en Orca.",
   "engines": {
     "orca": ">=1.4.316"

@@ -3,12 +3,13 @@ import { computed } from 'vue';
 import { ArrowLeft, ArrowUpRight, FileText, GitBranch, Layers, Waypoints } from 'lucide-vue-next';
 import type { Execution, Intervention, Ticket, WorkerView } from '../shared/model.ts';
 import { confidenceLabel, date, duration, excerpt, labels } from './display.ts';
+import type { InterventionTab } from './display.ts';
 import { external } from './transport.ts';
 import StatusBadge from './StatusBadge.vue';
 
-const props = defineProps<{ ticket: Ticket; now: number }>();
+const props = defineProps<{ ticket: Ticket; now: number; visibleTabs: InterventionTab[] }>();
 const active = defineModel<string>({ required: true });
-const emit = defineEmits<{ back: []; inspect: [Intervention, string]; original: [Execution]; worker: [WorkerView] }>();
+const emit = defineEmits<{ back: []; inspect: [Intervention, InterventionTab]; original: [Execution]; worker: [WorkerView] }>();
 const flow = computed(() => props.ticket.executions.find(ex => ex.id === active.value) ?? props.ticket.executions[0]);
 </script>
 <template>
@@ -45,8 +46,12 @@ const flow = computed(() => props.ticket.executions.find(ex => ex.id === active.
           <p>{{ excerpt(i.input?.body || i.output?.body) || 'Contenido histórico no recuperado.' }}</p>
           <div class="stage-data"><span>Inicio {{ date(i.started) }}</span><span>Fin {{ date(i.ended) }}</span><span>{{ duration(i.started, i.ended ?? (i.state === 'running' ? now : undefined)) }}</span></div>
           <div class="stage-tags"><span v-if="i.retry">Reintento</span><span v-if="i.parallel">En paralelo</span><span v-if="i.confidence !== 'confirmed'">{{ confidenceLabel[i.confidence] }}</span><span v-if="i.model">{{ i.model }}</span><span v-if="i.effort">{{ i.effort }}</span></div>
-          <div class="stage-actions"><button @click="emit('inspect', i, 'Entrada')">Entrada</button><button @click="emit('inspect', i, 'Salida')">Salida</button><button @click="emit('inspect', i, 'Conversación')">Mensajes</button>
-            <button @click="emit('inspect', i, 'Workers')">Workers · {{ i.workers.length }}</button><button @click="emit('inspect', i, 'Metadatos')">Detalles</button></div>
+          <div class="stage-actions">
+            <button v-for="item in visibleTabs" :key="item" @click="emit('inspect', i, item)">
+              {{ item === 'Conversación' ? 'Mensajes' : item === 'Metadatos' ? 'Detalles' : item }}
+              <template v-if="item === 'Workers'"> · {{ i.workers.length }}</template>
+            </button>
+          </div>
         </article>
       </li>
     </ol>

@@ -4,7 +4,8 @@ import { Blocks, CircleAlert, ListTree, MessageSquare, Moon, RefreshCw, Settings
 import type { Chat, EnvironmentData, Model, Preferences, WorkerView } from '../shared/model.ts';
 import { defaults } from '../shared/model.ts';
 import { buildModel } from '../shared/correlate.ts';
-import { date, description } from './display.ts';
+import { date, description, interventionTabs } from './display.ts';
+import type { InterventionTab } from './display.ts';
 import { demo, fixtureSource, frame, request, unpack } from './transport.ts';
 import type { Details, Snapshot } from './transport.ts';
 import Dashboard from './Dashboard.vue';
@@ -12,7 +13,7 @@ import Execution from './Execution.vue';
 import Communications from './Communications.vue';
 import Inspector from './Inspector.vue';
 
-type Selection = { type: 'intervention'; id: string; tab: string } | { type: 'message' | 'worker'; environment: string; id: string };
+type Selection = { type: 'intervention'; id: string; tab: InterventionTab } | { type: 'message' | 'worker'; environment: string; id: string };
 const source = ref<EnvironmentData[]>([]), meta = ref<Snapshot>();
 const model = computed(() => buildModel(source.value, meta.value?.preferences ?? defaults));
 const environment = ref('all'), tab = ref<'tickets' | 'communications'>('tickets');
@@ -24,6 +25,7 @@ const coordinator = ref(defaults.coordinator), retentionDays = ref(defaults.rete
 const clearArmed = ref(false);
 const botSelection = ref(''), chats = ref<Chat[]>([]), botDetail = ref('');
 const theme = ref(local('sf.theme') ?? 'system');
+const visibleInterventionTabs = ref(readInterventionTabs());
 const osTheme = matchMedia('(prefers-color-scheme: dark)');
 const hostTheme = ref<string>();
 let revision = -1;
@@ -34,6 +36,21 @@ let tick: ReturnType<typeof setInterval> | undefined;
 
 function local(key: string, value?: string) {
   try { if (value !== undefined) localStorage.setItem(key, value); return localStorage.getItem(key); } catch { return null; }
+}
+function readInterventionTabs() {
+  try {
+    const saved: unknown = JSON.parse(local('sf.reader-tabs') ?? 'null');
+    const visible = interventionTabs.filter(item => Array.isArray(saved) && saved.includes(item));
+    if (visible.length) return visible;
+  } catch { /* Use the default if the stored selection cannot be read. */ }
+  return interventionTabs.filter(item => item !== 'Workers');
+}
+function toggleInterventionTab(item: InterventionTab) {
+  const current = visibleInterventionTabs.value;
+  const visible = interventionTabs.filter(tab => tab === item ? !current.includes(tab) : current.includes(tab));
+  if (!visible.length) return;
+  visibleInterventionTabs.value = visible;
+  local('sf.reader-tabs', JSON.stringify(visible));
 }
 function applyTheme() { document.documentElement.dataset.theme = theme.value === 'system' ? hostTheme.value ?? (osTheme.matches ? 'dark' : 'light') : theme.value; }
 function toggleTheme() {
@@ -209,7 +226,7 @@ onUnmounted(() => {
     <div v-else-if="issues.length || incomplete" class="connection-banner" role="status">
       <CircleAlert :size="18" /><div><p v-for="issue in issues" :key="issue">{{ description(issue) }}</p><p v-if="incomplete">Historial parcial. Orca puede conservar mensajes fuera de la ventana observada.</p></div>
     </div>
-    <Execution v-if="tab === 'tickets' && ticket" :ticket="ticket" :now="now" v-model="execution"
+    <Execution v-if="tab === 'tickets' && ticket" :ticket="ticket" :now="now" :visible-tabs="visibleInterventionTabs" v-model="execution"
       @back="ticketId = ''" @inspect="(i, tab) => selection = { type: 'intervention', id: i.id, tab }"
       @original="flow => flow.original && ticket && (selection = { type: 'message', id: flow.original.id, environment: ticket.environment.id })"
       @worker="w => ticket && openWorker(ticket.environment.id, w.id)" />
@@ -218,8 +235,9 @@ onUnmounted(() => {
       @inspect="m => selection = { type: 'message', id: m.message.id, environment: m.environment.id }" @worker="openWorker" />
   </main>
   <Inspector :visible="Boolean(focused || communication || selectedWorker)" :intervention="focused" :message="communication?.message"
-    :worker="selectedWorker" :from="communication?.from" :to="communication?.to"
+    :worker="selectedWorker" :from="communication?.from" :to="communication?.to" :visible-tabs="visibleInterventionTabs"
     :desired="selection?.type === 'intervention' ? selection.tab : undefined" @close="selection = undefined"
+    @toggle-tab="toggleInterventionTab"
     @worker="item => ticket && openWorker(ticket.environment.id, item.id)" />
   <dialog ref="prefsDialog" class="dialog" aria-labelledby="preferences-title">
     <div class="section-heading"><h2 id="preferences-title">Preferencias</h2><button class="icon-button" aria-label="Cerrar preferencias" @click="prefsDialog?.close()"><X :size="16" /></button></div>
