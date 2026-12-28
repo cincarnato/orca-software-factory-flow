@@ -1,239 +1,243 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
-import { Blocks, CircleAlert, Moon, Radio, RefreshCw, Settings2, Sun, WifiOff, X } from 'lucide-vue-next';
-import type { RunDetail, RunSummary } from '../shared/projection.ts';
-import { api, connect, frame, getLive, RequestError, revision } from './transport.ts';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { Blocks, CircleAlert, ListTree, MessageSquare, Moon, RefreshCw, Settings2, Sun, Wifi, WifiOff, X } from 'lucide-vue-next';
+import type { Chat, EnvironmentData, Model, Preferences, WorkerView } from '../shared/model.ts';
+import { defaults } from '../shared/model.ts';
+import { buildModel } from '../shared/correlate.ts';
+import { date, description } from './display.ts';
+import { demo, fixtureSource, frame, request, unpack } from './transport.ts';
+import type { Details, Snapshot } from './transport.ts';
 import Dashboard from './Dashboard.vue';
 import Execution from './Execution.vue';
+import Communications from './Communications.vue';
 import Inspector from './Inspector.vue';
-import Markdown from './Markdown.vue';
 
-type Snapshot = { runs: RunSummary[]; stats: number[]; projects: { id: string; name: string }[];
-  total: number; pageSize: number; cursor: string };
-const empty: Snapshot = { runs: [], stats: [], projects: [], total: 0, pageSize: 30, cursor: '' };
-const state = ref<Snapshot>(empty);
-const mode = ref<'demo' | 'live'>();
-const status = ref<'connecting' | 'connected' | 'offline' | 'auth'>('connecting');
+type Selection = { type: 'intervention'; id: string; tab: string } | { type: 'message' | 'worker'; environment: string; id: string };
+const source = ref<EnvironmentData[]>([]), meta = ref<Snapshot>();
+const model = computed(() => buildModel(source.value, meta.value?.preferences ?? defaults));
+const environment = ref('all'), tab = ref<'tickets' | 'communications'>('tickets');
+const ticketId = ref(''), execution = ref(''), selection = ref<Selection>();
 const now = ref(Date.now());
-const run = ref<RunDetail>();
-const route = ref(parseRoute());
-const inspector = ref<{ id: string; tab?: string; attempt?: string }>();
-const supervisorLive = ref(false);
-const notice = ref('');
-const filters = reactive({ search: '', project: '', status: '', sort: 'activity', page: 1 });
-const token = ref('');
-const tokenDialog = ref<HTMLDialogElement>();
-const contentDialog = ref<HTMLDialogElement>();
-const shownContent = ref<{ title: string; text: string }>();
-const interval = setInterval(() => { now.value = Date.now(); }, 1000);
-const theme = ref(readTheme());
+const waiting = ref(Boolean(frame || demo)), notice = ref<string>(), extra = ref<WorkerView>();
+const prefsDialog = ref<HTMLDialogElement>();
+const coordinator = ref(defaults.coordinator), retentionDays = ref(defaults.retentionDays);
+const clearArmed = ref(false);
+const botSelection = ref(''), chats = ref<Chat[]>([]), botDetail = ref('');
+const theme = ref(local('sf.theme') ?? 'system');
+const osTheme = matchMedia('(prefers-color-scheme: dark)');
+const hostTheme = ref<string>();
+let revision = -1;
+let timeout: ReturnType<typeof setTimeout> | undefined;
 let controller: AbortController | undefined;
-let filterTimer: ReturnType<typeof setTimeout> | undefined;
-const hostTheme = ref<'light' | 'dark'>();
+let detailController: AbortController | undefined;
+let tick: ReturnType<typeof setInterval> | undefined;
 
-function parseRoute() { return /^#run\/([a-f\d-]{36})$/i.exec(location.hash)?.[1]; }
-function navigate(id?: string) { location.hash = id ? `run/${id}` : ''; }
-function hashChanged() { route.value = parseRoute(); }
-function readTheme() {
-  try { return localStorage.getItem('factory-theme') ?? 'system'; } catch { return 'system'; }
+function local(key: string, value?: string) {
+  try { if (value !== undefined) localStorage.setItem(key, value); return localStorage.getItem(key); } catch { return null; }
 }
-const color = computed(() => theme.value === 'light' ? 'light' : theme.value === 'dark' ? 'dark' : hostTheme.value ??
-  (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
-function setTheme() {
-  theme.value = color.value === 'dark' ? 'light' : 'dark';
-  try { localStorage.setItem('factory-theme', theme.value); } catch { /* Sandbox storage may be unavailable. */ }
+function applyTheme() { document.documentElement.dataset.theme = theme.value === 'system' ? hostTheme.value ?? (osTheme.matches ? 'dark' : 'light') : theme.value; }
+function toggleTheme() {
+  theme.value = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  local('sf.theme', theme.value);
 }
-function systemTheme() {
-  if (theme.value === 'system') document.documentElement.dataset.theme = hostTheme.value ??
-    (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-}
-const themeSubscription = frame?.on('theme', ({ colorScheme }) => {
-  if (colorScheme === 'dark' || colorScheme === 'light') hostTheme.value = colorScheme;
-  systemTheme();
+const subscription = frame?.on('theme', value => { hostTheme.value = value.colorScheme; applyTheme(); });
+watch(theme, applyTheme);
+const environments = computed(() => meta.value?.environments ?? []);
+const selectedSources = computed(() => environments.value.filter(item => environment.value === 'all' || item.env.id === environment.value));
+const lastSync = computed(() => Math.max(0, ...selectedSources.value.map(item => item.lastSync ?? 0)));
+const stale = computed(() => selectedSources.value.filter(item => item.stale));
+const issues = computed(() => [...new Set([...selectedSources.value.flatMap(item => item.issues),
+  ...[meta.value?.storageIssue, meta.value?.discoveryIssue, notice.value].filter((s): s is string => !!s)])]);
+const incomplete = computed(() => selectedSources.value.some(item => item.partial));
+const tickets = computed(() => model.value.tickets.filter(item => environment.value === 'all' || item.environment.id === environment.value));
+const ticket = computed(() => tickets.value.find(item => item.id === ticketId.value));
+const interventions = computed(() => ticket.value?.executions.flatMap(item => item.interventions) ?? []);
+const focused = computed(() => {
+  const item = selection.value;
+  return item?.type === 'intervention' ? interventions.value.find(i => i.id === item.id) : undefined;
 });
-watch(color, value => { document.documentElement.dataset.theme = value; }, { immediate: true });
+const communication = computed(() => {
+  const item = selection.value;
+  return item?.type === 'message' ? model.value.communications.find(c => c.environment.id === item.environment && c.message.id === item.id) : undefined;
+});
+const selectedWorker = computed(() => {
+  const item = selection.value;
+  if (item?.type !== 'worker') return;
+  const matches = [
+    ...model.value.tickets.filter(t => t.environment.id === item.environment).flatMap(t => t.executions.flatMap(ex =>
+      [...ex.workers, ...ex.interventions.flatMap(i => i.workers)])),
+    ...model.value.workers.filter(w => w.environment.id === item.environment).map(w => w.worker),
+  ];
+  const candidate = matches.find(w => w.id === item.id);
+  return extra.value?.id === item.id ? { ...candidate, ...extra.value } : candidate;
+});
+const directory = computed(() => source.value.filter(d => environment.value === 'all' || environment.value === d.env.id)
+  .flatMap(d => d.bots.map(bot => ({ ...bot, environment: d.env, key: JSON.stringify([d.env.id, bot.id]) }))));
 
-const query = () => new URLSearchParams({ ...filters, page: String(filters.page) });
-function reconnect() {
-  controller?.abort();
+async function accept(value: Snapshot, signal?: AbortSignal) {
+  if (value.revision !== revision) {
+    const data = await unpack(value, signal);
+    if (signal?.aborted) return;
+    source.value = data;
+    revision = value.revision;
+  }
+  meta.value = value;
+  if (!value.environments.some(item => item.env.id === environment.value)) environment.value = 'all';
+}
+function nextPoll(delay = document.hidden ? 30_000 : 5000) {
+  clearTimeout(timeout);
+  if (frame) timeout = setTimeout(() => { void poll(false); }, delay);
+}
+async function poll(manual: boolean, initial = false) {
+  if (!frame || controller) return;
   controller = new AbortController();
-  void watchConnection(controller.signal);
-}
-async function loadRun(id: string, signal?: AbortSignal) {
-  const result = await api<RunDetail>(`/api/runs/${id}`, signal);
-  if (route.value === id) run.value = result;
-}
-async function snapshot(signal: AbortSignal) {
-  const result = await api<Snapshot>(`/api/runs?${query()}`, signal);
-  if (signal.aborted) return result.cursor;
-  state.value = result;
-  const id = route.value;
-  if (id) {
-    try { await loadRun(id, signal); }
-    catch (error) {
-      if (!(error instanceof RequestError) || error.status !== 404) throw error;
-      if (route.value === id) { run.value = undefined; notice.value = 'Ejecución no disponible'; }
-    }
+  const signal = controller.signal;
+  waiting.value = true;
+  try {
+    if (initial) await accept(await request<Snapshot>('factory.initial', {}, signal), signal);
+    await accept(await request<Snapshot>('factory.sync', { manual, environment: environment.value }, signal), signal);
+    notice.value = undefined;
+  } catch { if (!signal.aborted) notice.value = 'runtime_unavailable'; }
+  finally {
+    controller = undefined; waiting.value = false;
+    if (!signal.aborted) nextPoll();
   }
-  return result.cursor;
 }
-async function watchConnection(signal: AbortSignal) {
-  let cursor: string | undefined;
-  let delay = 500;
-  while (!signal.aborted) {
+function visibility() { if (!document.hidden) nextPoll(75); else nextPoll(); }
+function openTicket(id: string, executionId?: string, intervention?: string) {
+  if (!tickets.value.some(t => t.id === id)) return;
+  tab.value = 'tickets'; ticketId.value = id; execution.value = executionId ?? '';
+  selection.value = intervention ? { type: 'intervention', id: intervention, tab: 'Conversación' } : undefined;
+  window.scrollTo(0, 0);
+}
+function switchTab(view: 'tickets' | 'communications') { tab.value = view; ticketId.value = ''; selection.value = undefined; }
+function openWorker(env: string, id: string) {
+  detailController?.abort();
+  extra.value = undefined;
+  selection.value = { type: 'worker', environment: env, id };
+  if (!frame) return;
+  detailController = new AbortController();
+  const signal = detailController.signal;
+  void request<Details>('factory.detail', { kind: 'worker', environment: env, id }, signal).then(details => {
+    if (!signal.aborted && details.worker) extra.value = details.worker;
+  }).catch(() => {});
+}
+function openPrefs() {
+  coordinator.value = meta.value?.preferences.coordinator ?? defaults.coordinator;
+  retentionDays.value = meta.value?.preferences.retentionDays ?? defaults.retentionDays;
+  botSelection.value = ''; chats.value = []; botDetail.value = ''; clearArmed.value = false;
+  prefsDialog.value?.showModal();
+}
+async function configure() {
+  const prefs: Preferences = { coordinator: coordinator.value, retentionDays: retentionDays.value };
+  if (demo && meta.value) meta.value = { ...meta.value, preferences: prefs };
+  else {
     try {
-      if (mode.value === undefined) mode.value = (await api<{ mode: 'demo' | 'live' }>('/health', signal)).mode;
-      cursor ??= await snapshot(signal);
-      if (signal.aborted) return;
-      status.value = 'connected';
-      const next = await revision(cursor, signal);
-      if (next !== cursor) cursor = await snapshot(signal);
-      delay = 500;
-    } catch (error) {
-      if (signal.aborted) return;
-      if (error instanceof RequestError && error.status === 401) {
-        state.value = empty;
-        run.value = undefined;
-        status.value = 'auth';
-        return;
-      }
-      status.value = 'offline';
-      cursor = undefined;
-      await new Promise(resolve => setTimeout(resolve, delay));
-      delay = Math.min(delay * 2, 5000);
-    }
+      const result = await request<Snapshot | { error: string }>('factory.configure', prefs);
+      if ('error' in result) { notice.value = result.error; return; }
+      await accept(result);
+    } catch { notice.value = 'cache_write'; return; }
   }
+  prefsDialog.value?.close();
 }
-watch(route, id => {
-  inspector.value = undefined;
-  notice.value = '';
-  if (run.value?.id !== id) run.value = undefined;
-  if (id && status.value === 'connected') {
-    status.value = 'connecting';
-    reconnect();
+async function clear() {
+  if (!clearArmed.value) { clearArmed.value = true; return; }
+  try {
+    const result = await request<Snapshot | { error: string }>('factory.clear');
+    if ('error' in result) { notice.value = result.error; return; }
+    await accept(result);
+    selection.value = undefined; clearArmed.value = false;
+  } catch { notice.value = 'cache_write'; }
+}
+async function inspectBot() {
+  chats.value = []; botDetail.value = '';
+  const bot = directory.value.find(b => b.key === botSelection.value);
+  if (!frame || !bot) return;
+  botDetail.value = 'Consultando sesiones…';
+  try {
+    const result = await request<Details>('factory.detail', { kind: 'chats', environment: bot.environment.id, id: bot.id });
+    if (botSelection.value !== bot.key) return;
+    chats.value = result.chats ?? [];
+    botDetail.value = result.error ? description(result.error) : chats.value.length ? '' : 'Sin sesiones disponibles.';
+  } catch { botDetail.value = description('runtime_unavailable'); }
+}
+watch(environment, () => { ticketId.value = ''; selection.value = undefined; if (frame) nextPoll(80); });
+onMounted(async () => {
+  applyTheme(); osTheme.addEventListener('change', applyTheme);
+  document.addEventListener('visibilitychange', visibility);
+  tick = setInterval(() => { now.value = Date.now(); }, 1000);
+  if (frame) await poll(false, true);
+  else if (fixtureSource) {
+    const { demoData } = await fixtureSource();
+    source.value = demoData();
+    meta.value = { environments: source.value.map(({ env, lastSync, bots, messages }) =>
+      ({ env, lastSync: lastSync ?? null, bots: bots.length, messages: messages.length, partial: false, issues: [], stale: false })),
+      preferences: defaults, revision: 0, chunks: 0, discoveryIssue: null, storageIssue: null };
+    waiting.value = false;
   }
-});
-watch(() => [filters.search, filters.project, filters.status, filters.sort], () => { filters.page = 1; });
-watch(filters, () => {
-  clearTimeout(filterTimer);
-  filterTimer = setTimeout(reconnect, 160);
-});
-async function checkSupervisor() {
-  const relation = run.value?.orca;
-  supervisorLive.value = false;
-  if (!relation) return;
-  try { supervisorLive.value = Boolean((await getLive(relation))?.canFocus); } catch { /* Explicitly unavailable. */ }
-}
-watch(() => [run.value?.orca?.sessionId, run.value?.orca?.workspaceId], checkSupervisor);
-const liveSubscription = frame?.plugin.on('factory.orca-status', event => {
-  if (event.sessionId === run.value?.orca?.sessionId) void checkSupervisor();
-});
-async function focusSupervisor() {
-  if (!run.value?.orca || !frame) return;
-  try {
-    const result = await frame.plugin.request<{ focused: boolean }>('factory.focus', run.value.orca);
-    if (!result.focused) notice.value = 'La sesión ya no está visible en Orca';
-  } catch { notice.value = 'No se pudo abrir la sesión'; }
-}
-async function openExternal(url: string) {
-  if (!/^https?:\/\//i.test(url)) return;
-  try {
-    if (frame?.shell) await frame.shell.openExternal(url);
-    else if (!frame) window.open(url, '_blank', 'noopener,noreferrer');
-    else notice.value = 'La apertura de enlaces externos requiere la aplicación de escritorio.';
-  } catch { notice.value = 'No se pudo abrir el enlace externo'; }
-}
-async function showContent(title: string, text?: string) {
-  shownContent.value = { title, text: text ?? 'Contenido no disponible.' };
-  await nextTick();
-  if (!contentDialog.value?.open) contentDialog.value?.showModal();
-}
-async function openFile(path?: string) {
-  if (!run.value) return;
-  try {
-    const result = await api<{ path: string; content: string }>(`/api/runs/${run.value.id}/files${path ? `?path=${encodeURIComponent(path)}` : ''}`);
-    await showContent(result.path, result.content);
-  } catch { notice.value = 'El archivo no está disponible en el workspace autorizado.'; }
-}
-async function submitToken() {
-  try {
-    const result = await connect(token.value);
-    token.value = '';
-    state.value = empty;
-    run.value = undefined;
-    notice.value = result.saved ? '' : 'El token se guardó para esta sesión. El almacén de Orca requiere un llavero del sistema.';
-    tokenDialog.value?.close();
-    reconnect();
-  } catch { notice.value = 'No se pudo guardar el token de lectura'; }
-}
-function select(step: string, tab?: string, attempt?: string) {
-  inspector.value = { id: step, tab, attempt };
-  void nextTick(() => document.querySelector<HTMLElement>('.inspector button[aria-label="Cerrar detalle"]')?.focus());
-}
-function closeInspector() {
-  const id = inspector.value?.id;
-  inspector.value = undefined;
-  if (id) void nextTick(() => document.querySelector<HTMLElement>(`[data-step="${id}"] .stage-title`)?.focus());
-}
-function offline() { controller?.abort(); status.value = 'offline'; }
-onMounted(() => {
-  addEventListener('offline', offline);
-  addEventListener('online', reconnect);
-  addEventListener('hashchange', hashChanged);
-  matchMedia('(prefers-color-scheme: light)').addEventListener('change', systemTheme);
-  reconnect();
 });
 onUnmounted(() => {
-  removeEventListener('offline', offline);
-  removeEventListener('online', reconnect);
-  removeEventListener('hashchange', hashChanged);
-  matchMedia('(prefers-color-scheme: light)').removeEventListener('change', systemTheme);
-  controller?.abort();
-  clearTimeout(filterTimer);
-  clearInterval(interval);
-  themeSubscription?.dispose();
-  liveSubscription?.dispose();
+  clearTimeout(timeout); clearInterval(tick); controller?.abort(); detailController?.abort();
+  subscription?.dispose(); osTheme.removeEventListener('change', applyTheme);
+  document.removeEventListener('visibilitychange', visibility);
 });
 </script>
 <template>
   <header class="topbar">
-    <button class="brand" type="button" @click="navigate()"><span class="brand-mark"><Blocks :size="20" :stroke-width="1.9" /></span><span>Software Factory</span></button>
+    <button class="brand" @click="switchTab('tickets')"><span class="brand-mark"><Blocks :size="19" /></span> Software Factory</button>
     <div class="top-actions">
-      <span v-if="mode === 'demo'" class="demo-label">Modo demo</span>
-      <span v-if="status === 'connected'" class="connection" role="status" aria-label="Conectado"><Radio :size="14" /> <span>Conectado</span></span>
-      <span v-else class="connection disconnected" role="status" :aria-label="status === 'auth' ? 'Requiere acceso' : status === 'offline' ? 'Sin conexión' : 'Conectando'"><WifiOff :size="14" /><span>{{ status === 'auth' ? 'Requiere acceso' : status === 'offline' ? 'Sin conexión' : 'Conectando' }}</span></span>
-      <button v-if="mode !== 'demo'" class="icon-button" aria-label="Configurar conexión" title="Configurar conexión" @click="tokenDialog?.showModal()"><Settings2 :size="17" /></button>
-      <button class="icon-button" :aria-label="color === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'" title="Cambiar tema" @click="setTheme"><component :is="color === 'dark' ? Sun : Moon" :size="18" /></button>
+      <span v-if="demo" class="demo-label">Datos de prueba</span>
+      <button v-else class="icon-button" title="Actualizar" aria-label="Actualizar" :disabled="waiting || !frame" @click="poll(true)"><RefreshCw :size="16" /></button>
+      <button class="icon-button" aria-label="Preferencias" :disabled="!meta" @click="openPrefs"><Settings2 :size="17" /></button>
+      <button class="icon-button" aria-label="Cambiar tema" @click="toggleTheme"><component :is="theme === 'dark' ? Sun : Moon" :size="17" /></button>
     </div>
   </header>
-  <main :class="{ 'with-inspector': inspector }">
-    <div v-if="status === 'offline' || status === 'auth' || notice" class="connection-banner" role="status">
-      <CircleAlert :size="18" />
-      <span>{{ notice || (status === 'auth' ? 'Ingresá el token de lectura del proyecto para ver sus ejecuciones.' : 'Conexión interrumpida. Se conserva el último estado recibido.') }}</span>
-      <button v-if="status === 'auth'" class="button" @click="tokenDialog?.showModal()">Ingresar token</button>
-      <button v-else-if="status === 'offline'" class="button" @click="reconnect"><RefreshCw :size="14" /> Reconectar</button>
-      <button v-if="notice" class="icon-button" aria-label="Cerrar aviso" @click="notice = ''"><X :size="16" /></button>
+  <div class="context-bar">
+    <nav class="nav-tabs" aria-label="Vistas">
+      <button :aria-current="tab === 'tickets' ? 'page' : undefined" @click="switchTab('tickets')"><ListTree :size="15" /> Tickets</button>
+      <button :aria-current="tab === 'communications' ? 'page' : undefined" @click="switchTab('communications')"><MessageSquare :size="15" /> Comunicaciones</button>
+    </nav>
+    <div class="source-bar">
+      <select v-model="environment" aria-label="Entorno"><option value="all">Todos los entornos</option><option v-for="item in environments" :key="item.env.id" :value="item.env.id">{{ item.env.name }}</option></select>
+      <span v-if="stale.length" class="connection disconnected"><WifiOff :size="14" /> Caché · {{ stale.map(item => item.env.name).join(', ') }}</span>
+      <span v-else-if="lastSync" class="connection"><Wifi :size="14" /> {{ date(lastSync) }}</span>
+      <span v-else-if="waiting" class="muted">Conectando…</span>
     </div>
-
-    <Execution v-if="route && run" :run="run" :now="now" :selected="inspector?.id" :supervisor-live="supervisorLive" :native="Boolean(frame)"
-      @back="navigate()" @select="select" @content="showContent" @trace="openFile()" @focus="focusSupervisor" @external="openExternal" />
-    <div v-else-if="route && status === 'connecting'" class="empty-list">Cargando ejecución…</div>
-    <Dashboard v-else :runs="state.runs" :stats="state.stats" :projects="state.projects" :now="now" :total="state.total" :page-size="state.pageSize"
-      :loading="status === 'connecting'" v-model:search="filters.search" v-model:project="filters.project" v-model:status="filters.status"
-      v-model:sort="filters.sort" v-model:page="filters.page" @select="navigate" />
+  </div>
+  <main>
+    <div v-if="!frame && !demo" class="connection-banner"><CircleAlert :size="18" /> Abrí el panel Software Factory dentro de Orca Desktop.</div>
+    <div v-else-if="issues.length || incomplete" class="connection-banner" role="status">
+      <CircleAlert :size="18" /><div><p v-for="issue in issues" :key="issue">{{ description(issue) }}</p><p v-if="incomplete">Historial parcial. Orca puede conservar mensajes fuera de la ventana observada.</p></div>
+    </div>
+    <Execution v-if="tab === 'tickets' && ticket" :ticket="ticket" :now="now" v-model="execution"
+      @back="ticketId = ''" @inspect="(i, tab) => selection = { type: 'intervention', id: i.id, tab }"
+      @original="flow => flow.original && ticket && (selection = { type: 'message', id: flow.original.id, environment: ticket.environment.id })"
+      @worker="w => ticket && openWorker(ticket.environment.id, w.id)" />
+    <Dashboard v-else-if="tab === 'tickets'" :tickets="tickets" :now="now" :loading="waiting" @select="openTicket" />
+    <Communications v-else :model="model as Model" :environment="environment" @workflow="openTicket"
+      @inspect="m => selection = { type: 'message', id: m.message.id, environment: m.environment.id }" @worker="openWorker" />
   </main>
-  <Inspector v-if="inspector && run" :run="run" :stage-id="inspector.id" :tab-request="inspector.tab" :attempt-request="inspector.attempt" :now="now" @close="closeInspector" @expand="showContent" @file="openFile" />
-
-  <dialog ref="tokenDialog" class="dialog" aria-labelledby="connection-title">
-    <div class="section-heading"><h2 id="connection-title">Conexión con Software Factory</h2><button class="icon-button" aria-label="Cerrar conexión" @click="tokenDialog?.close()"><X :size="18" /></button></div>
-    <form @submit.prevent="submitToken">
-      <label for="token">Token de lectura</label><input id="token" v-model="token" type="password" required minlength="24" maxlength="256" autocomplete="off">
-      <p v-if="frame" class="muted">El puerto de loopback se configura en los ajustes del plugin.</p>
-      <button type="submit" class="button primary">Conectar</button>
+  <Inspector :visible="Boolean(focused || communication || selectedWorker)" :intervention="focused" :message="communication?.message"
+    :worker="selectedWorker" :from="communication?.from" :to="communication?.to"
+    :desired="selection?.type === 'intervention' ? selection.tab : undefined" @close="selection = undefined"
+    @worker="item => ticket && openWorker(ticket.environment.id, item.id)" />
+  <dialog ref="prefsDialog" class="dialog" aria-labelledby="preferences-title">
+    <div class="section-heading"><h2 id="preferences-title">Preferencias</h2><button class="icon-button" aria-label="Cerrar preferencias" @click="prefsDialog?.close()"><X :size="16" /></button></div>
+    <form @submit.prevent="configure">
+      <label for="coordinator">Nombre del Orchestrator</label><input id="coordinator" v-model="coordinator" required maxlength="80">
+      <label for="retention">Días de retención local</label><input id="retention" v-model.number="retentionDays" type="number" min="1" max="365" required>
+      <button class="button primary" type="submit">Guardar</button>
     </form>
-  </dialog>
-  <dialog ref="contentDialog" class="dialog content-dialog" aria-labelledby="content-title">
-    <div class="section-heading"><h2 id="content-title">{{ shownContent?.title }}</h2><button class="icon-button" aria-label="Cerrar contenido" @click="contentDialog?.close()"><X :size="18" /></button></div>
-    <Markdown v-if="shownContent" :source="shownContent.text" />
+    <details v-if="directory.length" class="unlinked"><summary>Bots descubiertos · {{ directory.length }}</summary>
+      <select v-model="botSelection" aria-label="Bot registrado" @change="inspectBot"><option value="">Elegir bot</option>
+        <option v-for="bot in directory" :key="bot.key" :value="bot.key">{{ bot.name }} · {{ bot.environment.name }}</option></select>
+      <p v-if="botDetail" class="muted">{{ botDetail }}</p>
+      <ul v-if="chats.length"><li v-for="chat in chats" :key="chat.id">{{ chat.title ?? chat.id }} · {{ date(chat.at) }}<template v-if="chat.closed"> · Cerrado</template></li></ul>
+    </details>
+    <div v-if="frame" class="clear-button">
+      <p v-if="clearArmed" class="muted">Se borrará la copia local de Software Factory. Orca conserva los mensajes originales.</p>
+      <button type="button" class="button" @click="clear">{{ clearArmed ? 'Confirmar borrado' : 'Borrar historial local' }}</button>
+      <button v-if="clearArmed" type="button" class="button" @click="clearArmed = false">Cancelar</button>
+    </div>
   </dialog>
 </template>

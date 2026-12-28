@@ -1,66 +1,40 @@
-import type { Session } from '../shared/contracts.ts';
+import type { Chat, Environment, EnvironmentData, Preferences, Worker } from '../shared/model.ts';
 
-interface OrcaFrame {
+interface Frame {
   on(name: string, callback: (event: { colorScheme?: string }) => void): { dispose(): void };
-  plugin: {
-    request<T>(method: string, value: unknown, options?: { timeoutMs: number; signal?: AbortSignal }): Promise<T>;
-    on(name: string, callback: (value: { sessionId: string }) => void): { dispose(): void };
-  };
+  plugin: { request<T>(method: string, value: unknown, options?: { timeoutMs: number; signal?: AbortSignal }): Promise<T> };
   shell?: { openExternal(url: string): Promise<{ opened: boolean }> };
-  files?: { saveAs(request: { suggestedName: string; mimeType: string; data: ArrayBuffer }): Promise<{ status: string }> };
 }
-declare global { interface Window { orca?: OrcaFrame } }
-
+declare global { interface Window { orca?: Frame } }
 export const frame = window.orca;
-const tokenKey = 'software-factory-reader';
+export const demo = import.meta.env.MODE === 'demo';
+export const fixtureSource = import.meta.env.MODE === 'demo' ? () => import('../../tests/fixtures/orca.ts') : undefined;
+export type EnvironmentView = { env: Environment; lastSync: number | null; partial: boolean; stale: boolean; issues: string[]; bots: number; messages: number };
+export type Snapshot = { environments: EnvironmentView[]; preferences: Preferences; revision: number; chunks: number;
+  discoveryIssue: string | null; storageIssue: string | null };
+export type Details = { error?: string; worker?: Worker | null; chats?: Chat[] };
 
-export class RequestError extends Error {
-  status: number;
-  constructor(status: number) {
-    super(status === 401 ? 'Ingresá un token de lectura válido' : 'Recurso no disponible');
-    this.status = status;
+export function request<T>(method: string, value?: unknown, signal?: AbortSignal) {
+  if (!frame) return Promise.reject(new Error('frame_unavailable'));
+  return frame.plugin.request<T>(method, value ?? null, { timeoutMs: 90_000, signal });
+}
+
+export async function unpack(snapshot: Snapshot, signal?: AbortSignal) {
+  const chunks: string[] = [];
+  for (let start = 0; start < snapshot.chunks; start += 3) {
+    const pages = await Promise.all(Array.from({ length: Math.min(3, snapshot.chunks - start) }, (_, offset) =>
+      request<string | null>('factory.chunk', { revision: snapshot.revision, index: start + offset }, signal)));
+    if (pages.some(page => page === null)) throw new Error('snapshot_changed');
+    chunks.push(...pages as string[]);
   }
+  return JSON.parse(chunks.join('')) as EnvironmentData[];
 }
 
-export async function connect(token: string) {
-  if (frame) return frame.plugin.request<{ saved: boolean }>('factory.connect', token);
-  sessionStorage.setItem(tokenKey, token);
-  return { saved: true };
-}
-
-export async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
-  if (frame) {
-    const result = await frame.plugin.request<{ status: number; data: T }>('factory.query', path, { timeoutMs: 25_000, signal });
-    if (result.status !== 200) throw new RequestError(result.status);
-    return result.data;
-  }
-  const token = sessionStorage.getItem(tokenKey);
-  const response = await fetch(path, { signal, headers: token ? { authorization: `Bearer ${token}` } : {} });
-  if (!response.ok) throw new RequestError(response.status);
-  return path.startsWith('/api/stream?') ? await response.text() as T : await response.json();
-}
-
-export async function revision(since: string, signal: AbortSignal) {
-  const stream = await api<string>(`/api/stream?since=${encodeURIComponent(since)}`, signal);
-  const cursor = /^data: (.+)$/m.exec(stream)?.[1];
-  if (!cursor) throw new Error('Conexión interrumpida');
-  return cursor;
-}
-
-export async function saveAs(content: string, name: string) {
-  if (frame?.files) {
-    const data = new TextEncoder().encode(content).buffer;
-    await frame.files.saveAs({ suggestedName: name, mimeType: 'text/markdown', data });
-    return;
-  }
-  const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-export function getLive(session: Session) {
-  return frame?.plugin.request<{ state?: string; canFocus: boolean }>('factory.session', session);
+export async function external(url: string) {
+  try {
+    const parsed = new URL(url);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return;
+    if (frame?.shell) await frame.shell.openExternal(parsed.href);
+    else if (!frame) window.open(parsed.href, '_blank', 'noopener,noreferrer');
+  } catch { /* Ignore invalid links or a cancelled host prompt. */ }
 }

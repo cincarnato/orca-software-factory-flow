@@ -1,66 +1,63 @@
 <script setup lang="ts">
-import { Activity, ArrowDownNarrowWide, ArrowRight, CircleAlert, CircleCheck, Clock3, GitBranch, Search, SlidersHorizontal, XCircle } from 'lucide-vue-next';
-import { statuses } from '../shared/contracts.ts';
-import { elapsed } from '../shared/projection.ts';
-import type { RunSummary } from '../shared/projection.ts';
-import { date, duration, statusName } from './display.ts';
+import { computed, ref, watch } from 'vue';
+import { ArrowUpRight, ArrowRight, Activity, Search, GitBranch, CircleCheck, CircleAlert, Clock3, Layers, XCircle } from 'lucide-vue-next';
+import type { Ticket } from '../shared/model.ts';
+import { states } from '../shared/model.ts';
+import { date, duration, labels } from './display.ts';
+import { external } from './transport.ts';
 import StatusBadge from './StatusBadge.vue';
 
-defineProps<{ runs: RunSummary[]; stats: number[]; projects: { id: string; name: string }[];
-  now: number; total: number; pageSize: number; loading: boolean }>();
-const search = defineModel<string>('search', { required: true });
-const project = defineModel<string>('project', { required: true });
-const status = defineModel<string>('status', { required: true });
-const sort = defineModel<string>('sort', { required: true });
-const page = defineModel<number>('page', { required: true });
-defineEmits<{ select: [id: string] }>();
-const metrics = [
-  { label: 'Activos', icon: Activity, tone: 'RUNNING' }, { label: 'Completados', icon: CircleCheck, tone: 'COMPLETED' },
-  { label: 'Bloqueados', icon: CircleAlert, tone: 'BLOCKED' }, { label: 'Aprobaciones', icon: Clock3, tone: 'WAITING_HUMAN' },
-  { label: 'Fallidos', icon: XCircle, tone: 'FAILED' },
-];
+const props = defineProps<{ tickets: Ticket[]; now: number; loading: boolean }>();
+const emit = defineEmits<{ select: [id: string] }>();
+const search = ref(''), status = ref(''), project = ref(''), agent = ref(''), fromDate = ref(''), toDate = ref('');
+const page = ref(1);
+const pageSize = 24;
+const projects = computed(() => [...new Set(props.tickets.flatMap(t => t.project ? [t.project] : []))].sort());
+const agents = computed(() => [...new Set(props.tickets.flatMap(t => t.agents))].sort());
+const filtered = computed(() => props.tickets.filter(t =>
+  (!search.value || [t.title, t.number, t.project, ...t.agents].join(' ').toLowerCase().includes(search.value.trim().replace(/^#/, '').toLowerCase())) &&
+  (!status.value || status.value === t.state) && (!project.value || project.value === t.project) &&
+  (!agent.value || t.agents.includes(agent.value)) &&
+  (!fromDate.value || (t.updated ?? 0) >= new Date(fromDate.value + 'T00:00:00').getTime()) &&
+  (!toDate.value || (t.updated ?? Infinity) < new Date(toDate.value + 'T00:00:00').getTime() + 86_400_000)));
+const counts = computed(() => [
+  { label: 'Visibles', count: filtered.value.length, icon: Layers, state: 'unknown' },
+  { label: 'En ejecución', count: filtered.value.filter(t => t.state === 'running').length, icon: Activity, state: 'running' },
+  { label: 'Bloqueadas', count: filtered.value.filter(t => t.state === 'blocked' || t.state === 'corrections').length, icon: CircleAlert, state: 'blocked' },
+  { label: 'Intervención humana', count: filtered.value.filter(t => t.state === 'human').length, icon: Clock3, state: 'human' },
+  { label: 'Completadas', count: filtered.value.filter(t => t.state === 'completed').length, icon: CircleCheck, state: 'completed' },
+  { label: 'Con errores', count: filtered.value.filter(t => t.state === 'error').length, icon: XCircle, state: 'error' },
+]);
+watch([search, status, project, agent, fromDate, toDate], () => { page.value = 1; });
+watch(() => filtered.value.length, count => { page.value = Math.min(page.value, Math.max(1, Math.ceil(count / pageSize))); });
 </script>
 <template>
-  <section class="dashboard" aria-labelledby="dashboard-title">
-    <div class="page-heading">
-      <div><h1 id="dashboard-title">Ejecuciones</h1><p>Estado de los workflows de desarrollo por ticket.</p></div>
-      <span class="count-tag">{{ total }} {{ total === 1 ? 'ejecución' : 'ejecuciones' }}</span>
+  <section aria-labelledby="tickets-title">
+    <div class="page-heading"><div><h1 id="tickets-title">Tickets y tareas</h1><p>Seguimiento de las intervenciones observadas en Orca.</p></div></div>
+    <div class="metrics metric-grid">
+      <div v-for="metric in counts" :key="metric.label" class="metric"><div class="metric-icon" :data-status="metric.state"><component :is="metric.icon" :size="16" /></div><strong>{{ metric.count }}</strong><span>{{ metric.label }}</span></div>
     </div>
-    <div class="metrics">
-      <div v-for="(metric, index) in metrics" :key="metric.label" class="metric">
-        <div class="metric-icon" :data-status="metric.tone"><component :is="metric.icon" :size="16" /></div>
-        <strong>{{ stats[index] ?? '—' }}</strong><span>{{ metric.label }}</span>
-      </div>
+    <div class="filter-bar">
+      <label class="search"><Search :size="16" /><input v-model="search" type="search" placeholder="Buscar ticket o texto" aria-label="Buscar ticket o texto"></label>
+      <select v-model="project" aria-label="Proyecto"><option value="">Proyectos</option><option v-for="item in projects" :key="item" :value="item">{{ item }}</option></select>
+      <select v-model="status" aria-label="Estado"><option value="">Estados</option><option v-for="item in states" :key="item" :value="item">{{ labels[item] }}</option></select>
+      <select v-model="agent" aria-label="Agente"><option value="">Agentes</option><option v-for="item in agents" :key="item">{{ item }}</option></select>
+      <label class="date-filter">Desde<input v-model="fromDate" type="date"></label><label class="date-filter">Hasta<input v-model="toDate" type="date"></label>
     </div>
-    <div class="run-list">
-      <div class="filters">
-        <label class="search"><Search :size="17" /><input v-model="search" type="search" maxlength="200" placeholder="Buscar por ticket o título" aria-label="Buscar por ticket o título"></label>
-        <label class="select-wrap"><SlidersHorizontal :size="15" /><select v-model="project" aria-label="Proyecto"><option value="">Proyectos</option><option v-for="item in projects" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
-        <label class="select-wrap"><select v-model="status" aria-label="Estado"><option value="">Estados</option><option v-for="item in statuses" :key="item" :value="item">{{ statusName[item] }}</option></select></label>
-        <label class="select-wrap sort"><ArrowDownNarrowWide :size="15" /><select v-model="sort" aria-label="Orden"><option value="activity">Actividad</option><option value="start">Fecha de inicio</option></select></label>
-      </div>
-      <div class="list-heading"><span>Ticket y repositorio</span><span>Estado</span><span>Progreso</span><span>Actividad</span><span></span></div>
-      <p v-if="!runs.length" class="empty-list">{{ loading ? 'Cargando ejecuciones…' : 'No hay ejecuciones para estos filtros.' }}</p>
-      <ul v-else>
-        <li v-for="run in runs" :key="run.id">
-          <button class="run-row" type="button" @click="$emit('select', run.id)">
-            <span class="run-title">
-              <span class="code-label">#{{ run.ticketId }} <span class="separator">/</span> {{ run.project || run.projectId }}</span>
-              <strong>{{ run.title }}</strong>
-              <span class="run-meta"><GitBranch :size="13" />{{ run.repository }} <span class="separator">/</span> {{ run.branch }}</span>
-            </span>
-            <span class="run-status"><StatusBadge :status="run.state" /><small v-if="run.activeAgent">{{ run.activeAgent }}<template v-if="run.pendingHuman"> · {{ run.pendingHuman }} pendiente{{ run.pendingHuman === 1 ? '' : 's' }}</template></small><small>{{ run.workflow }}</small></span>
-            <span class="run-progress"><span>{{ run.completed }}/{{ run.total }} <small>etapas</small></span><progress :max="run.total" :value="run.completed" :aria-label="`Etapas completadas de #${run.ticketId}`"></progress></span>
-            <span class="run-time"><span>{{ duration(elapsed(run.startedAt, run.endedAt, now)) }}</span><small>{{ date(run.updatedAt) }}</small><small v-if="run.startedAt">Inicio · {{ date(run.startedAt) }}</small></span>
-            <ArrowRight class="row-arrow" :size="17" aria-hidden="true" />
-          </button>
-        </li>
-      </ul>
-      <div v-if="total > pageSize" class="pagination">
-        <button class="button" :disabled="page <= 1" @click="page--">Anterior</button>
-        <span>Página {{ page }} de {{ Math.ceil(total / pageSize) }}</span>
-        <button class="button" :disabled="page * pageSize >= total" @click="page++">Siguiente</button>
-      </div>
+    <p v-if="!filtered.length" class="empty-list">{{ loading ? 'Consultando Orca…' : tickets.length ? 'No hay tickets para estos filtros.' : 'Todavía no hay tickets o tareas asociados al Orchestrator. Consultá Comunicaciones para ver la actividad detectada.' }}</p>
+    <div v-else class="ticket-grid">
+      <article v-for="ticket in filtered.slice((page - 1) * pageSize, page * pageSize)" :key="ticket.id" class="ticket-card">
+        <div class="card-top"><span class="code-label">{{ ticket.number ? '#' + ticket.number : 'Tarea libre' }}</span><StatusBadge :status="ticket.state" /></div>
+        <h2><button class="text-button ticket-open" @click="emit('select', ticket.id)">{{ ticket.title }} <ArrowRight :size="15" /></button></h2>
+        <div class="ticket-context"><GitBranch :size="14" /> {{ ticket.project ?? 'Proyecto sin identificar' }} · {{ ticket.environment.name }}</div>
+        <p v-if="ticket.active.length" class="active-label">Activo · {{ ticket.active.join(', ') }}</p>
+        <p v-else-if="ticket.latest" class="muted">Último resultado · {{ labels[ticket.latest] }}</p>
+        <p v-if="ticket.stale" class="muted">Datos en caché</p>
+        <ol v-if="ticket.agents.length" class="participants" aria-label="Agentes participantes"><li v-for="name in ticket.agents" :key="name">{{ name.replace(/^sf-/, '') }}</li></ol>
+        <div class="card-foot"><span>{{ ticket.interventions }} {{ ticket.interventions === 1 ? 'intervención' : 'intervenciones' }} · {{ ticket.agents.length }} {{ ticket.agents.length === 1 ? 'agente' : 'agentes' }}</span><span>{{ duration(ticket.started, ticket.state === 'running' ? now : ticket.updated) }}</span></div>
+        <div class="card-foot"><time>Actividad · {{ date(ticket.updated) }}</time><button v-if="ticket.url" class="text-button accent" @click="external(ticket.url)">Redmine <ArrowUpRight :size="13" /></button></div>
+      </article>
     </div>
+    <div v-if="filtered.length > pageSize" class="pagination"><button class="button" :disabled="page === 1" @click="page--">Anterior</button><span>Página {{ page }}</span><button class="button" :disabled="page * pageSize >= filtered.length" @click="page++">Siguiente</button></div>
   </section>
 </template>

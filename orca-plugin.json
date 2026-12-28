@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "pluginApi": 1,
+  "execution": "trusted-worker",
+  "id": "software-factory",
+  "name": "Software Factory",
+  "version": "0.2.0",
+  "description": "Supervisá tickets, intervenciones y revisiones de agentes en Orca.",
+  "engines": {
+    "orca": ">=1.4.316"
+  },
+  "repository": "https://github.com/cincarnato/orca-software-factory-flow",
+  "main": "bundle/worker.mjs",
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "factory",
+        "title": "Software Factory",
+        "entry": "bundle/index.html",
+        "ui": "html",
+        "icon": "blocks"
+      }
+    ]
+  }
+}

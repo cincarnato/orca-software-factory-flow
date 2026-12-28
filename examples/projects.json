@@ -1,7 +1,0 @@
-{
-  "invitaciones": {
-    "root": "/home/orca/workspace/invitaciones",
-    "readToken": "REEMPLAZAR-POR-TOKEN-DE-LECTURA",
-    "writeToken": "REEMPLAZAR-POR-TOKEN-DE-ESCRITURA"
-  }
-}

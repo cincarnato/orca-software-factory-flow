@@ -1,0 +1,10 @@
+# Límites conocidos
+
+- La versión empaquetada está orientada a Orca Desktop. El perfil Linux aislado permite probar la instalación local. La ruta de macOS hacia un Orca Server emparejado requiere validación con un cliente que ya tenga esa conexión.
+- La CLI de inbox admite ampliar hasta 500 filas por consulta y filtrar por Run. La versión revisada carece de cursor público para inbox. El plugin amplía la ventana cuando pierde el solapamiento y rota consultas por scope. Señala historial parcial al alcanzar esos límites, cuando el almacenamiento expira o cuando falta evidencia.
+- El guardado local tiene retención por fecha y presupuesto de almacenamiento. Se preservan cuerpos enteros; bajo presión se descartan registros antiguos completos de la copia persistida. Orca conserva sus datos originales.
+- El seguimiento empieza con lo que el perfil puede leer de Orca. Durante períodos sin el panel abierto, la recuperación posterior queda sujeta al historial nativo disponible.
+- Los Runs heredados pueden estar ausentes de algunas listas y requerir una consulta por ID. Cuando una reanudación reutiliza el mismo Run, se conserva en la ejecución observada salvo que haya evidencia de otro trabajo. La identificación del proyecto, el requerimiento original, los mensajes privados para otras sesiones, los timestamps y los modelos dependen de los metadatos expuestos.
+- Algunas asociaciones de workers quedan inferidas o sin asociar. En el caso #1778 la distinción de dispatches es verificable; la relación de cada worker con su especialista se valida con las referencias y ventanas observadas.
+- El conteo del tablero es de intervenciones observadas. Un porcentaje requiere un plan de negocio explícito. Las tareas internas de Orca pueden pertenecer a un worker y por sí solas carecen de esa semántica.
+- Lectura completa en el panel significa el cuerpo recuperado con `inbox --full`. Las consultas de chats aportan identidad y metadatos. Enlaces HTTP(S) de los mensajes se abren por acción del usuario.

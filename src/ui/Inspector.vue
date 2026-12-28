@@ -1,192 +1,117 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
-import { ArrowUpRight, Clipboard, Download, Expand, GripVertical, X } from 'lucide-vue-next';
-import type { Attempt, Human, RunDetail } from '../shared/projection.ts';
-import { elapsed } from '../shared/projection.ts';
-import { api, frame, getLive, saveAs } from './transport.ts';
-import { agentIcon, date, duration, unavailable } from './display.ts';
-import Markdown from './Markdown.vue';
+import { computed, nextTick, ref, watch } from 'vue';
+import { ChevronDown, Clipboard, Expand, Minimize, Search, X } from 'lucide-vue-next';
+import type { Intervention, Message, WorkerView } from '../shared/model.ts';
+import { technicalState } from '../shared/correlate.ts';
+import { confidenceLabel, date, duration, labels } from './display.ts';
 import StatusBadge from './StatusBadge.vue';
+import Markdown from './Markdown.vue';
 
-type Profile = { path: string; revision: string; pinned: boolean; skills?: string[]; content: string };
-const props = defineProps<{ run: RunDetail; stageId: string; now: number; tabRequest?: string; attemptRequest?: string }>();
-const emit = defineEmits<{ close: []; expand: [title: string, text: string]; file: [path: string] }>();
-const tabs = ['Entrada', 'Salida', 'Perfil', 'Actividad', 'Ejecución'];
-const tab = ref(props.tabRequest ?? 'Ejecución');
-const selected = ref(props.attemptRequest ?? '');
-const stage = computed(() => props.run.stages.find(stage => stage.id === props.stageId));
-const definition = computed(() => props.stageId === 'orchestrator' ? props.run.workflow.orchestrator :
-  props.run.workflow.steps.find(step => step.id === props.stageId) ?? props.run.workflow.orchestrator);
-const attemptId = computed(() => selected.value || stage.value?.attempts.at(-1)?.id);
-const attempt = ref<Attempt>();
-const profile = ref<Profile>();
-const live = ref<{ state?: string; canFocus: boolean }>();
-const status = ref('');
-const loading = ref(false);
-const width = ref(440);
-const text = computed(() => tab.value === 'Entrada' ? attempt.value?.input : attempt.value?.output);
-const files = computed(() => tab.value === 'Entrada' ? attempt.value?.inputFiles : attempt.value?.outputFiles);
-const orca = computed(() => attempt.value?.orca ?? (props.stageId === 'orchestrator' ? props.run.orca : undefined));
-const humanDetails = ref<Record<string, Human>>({});
-const preview = computed(() => props.run.humans.filter(item => item.stepId === props.stageId &&
-  (!item.attemptId || item.attemptId === attemptId.value)));
-const interactions = computed(() => preview.value.map(item => humanDetails.value[item.interactionId] ?? item));
-const pendingHuman = computed(() => interactions.value.find(item => !item.response));
-const visibleSession = computed(() => tab.value === 'Actividad' && pendingHuman.value?.orca?.sessionId ?
-  pendingHuman.value.orca : orca.value);
-watch([tab, preview], async ([active, items], _, cleanup) => {
-  if (active !== 'Actividad' || !items.length) return;
-  const controller = new AbortController();
-  cleanup(() => controller.abort());
-  const details = await Promise.allSettled(items.map(item => api<Human>(
-    `/api/runs/${props.run.id}/humans/${item.interactionId}`, controller.signal)));
-  if (!controller.signal.aborted) {
-    humanDetails.value = Object.fromEntries(details.flatMap(item =>
-      item.status === 'fulfilled' ? [[item.value.interactionId, item.value]] : []));
+const props = defineProps<{ intervention?: Intervention; message?: Message; worker?: WorkerView; desired?: string; from?: string; to?: string; visible: boolean }>();
+const emit = defineEmits<{ close: []; worker: [WorkerView] }>();
+const dialog = ref<HTMLDialogElement>();
+const tab = ref('Entrada'), raw = ref(false), expanded = ref(false), query = ref(''), match = ref(0), feedback = ref('');
+const current = computed(() => props.message ?? (tab.value === 'Salida' ? props.intervention?.output : props.intervention?.input));
+const text = computed(() => props.worker ? tab.value === 'Entrada' ? props.worker.input : props.worker.output : current.value?.body);
+const assigned = computed(() => props.intervention?.messages ?? []);
+const selected = ref<string>();
+const conversationMessage = computed(() => assigned.value.find(m => m.id === selected.value));
+const reading = computed(() => tab.value === 'Conversación' ? conversationMessage.value?.body : text.value);
+const related = computed(() => props.intervention?.workers ?? []);
+const tabs = computed(() => props.worker ? ['Entrada', 'Salida', 'Metadatos'] : props.message ? ['Mensaje', 'Metadatos'] :
+  ['Entrada', 'Salida', 'Conversación', 'Workers', 'Metadatos']);
+const title = computed(() => props.worker?.title || props.intervention?.agent || props.message?.subject || 'Detalle');
+const matches = computed(() => {
+  const value = reading.value ?? '';
+  if (!query.value.trim()) return [{ text: value, index: -1 }];
+  const pattern = new RegExp(query.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+  const parts: { text: string; index: number }[] = [];
+  let start = 0, index = 0;
+  for (const item of value.matchAll(pattern)) {
+    parts.push({ text: value.slice(start, item.index), index: -1 }, { text: item[0], index: index++ });
+    start = item.index + item[0].length;
   }
-}, { immediate: true });
-const liveStates: Record<string, string> = { working: 'Trabajando', waiting: 'En espera', blocked: 'Bloqueado', done: 'Finalizado' };
-const record = computed(() => [
-  ['Agente', definition.value.agent], ['Workflow', props.run.workflow.id], ['Ejecución', props.run.id],
-  ['Intento', attempt.value?.id], ['Sesión Orca', orca.value?.sessionId], ['Sesión padre', orca.value?.parentSessionId],
-  ['Workspace', orca.value?.workspaceId], ['Proveedor', orca.value?.provider], ['Modelo', orca.value?.model],
-  ['Nivel de razonamiento', orca.value?.reasoningLevel], ['Inicio', date(attempt.value?.startedAt)],
-  ['Fin', date(attempt.value?.endedAt)], ['Duración', attempt.value?.startedAt ?
-    duration(elapsed(attempt.value.startedAt, attempt.value.endedAt ?? props.run.endedAt, props.now)) : undefined],
-  ['Tokens de entrada', attempt.value?.metrics?.inputTokens], ['Tokens de salida', attempt.value?.metrics?.outputTokens],
-  ['Tokens leídos de caché', attempt.value?.metrics?.cacheReadTokens], ['Tokens escritos en caché', attempt.value?.metrics?.cacheWriteTokens],
-  ['Costo informado', attempt.value?.metrics?.cost ? `${attempt.value.metrics.cost.amount} ${attempt.value.metrics.cost.currency}` : undefined],
-  ['Intervenciones de la etapa', stage.value?.attempts.length],
-]);
-
-watch(() => [props.stageId, props.tabRequest, props.attemptRequest], () => {
-  tab.value = props.tabRequest ?? 'Ejecución';
-  selected.value = props.attemptRequest ?? '';
+  parts.push({ text: value.slice(start), index: -1 });
+  return parts;
 });
-watch([attemptId, () => props.run.updatedAt], async ([id], _, cleanup) => {
-  const controller = new AbortController();
-  cleanup(() => controller.abort());
-  if (!id) { attempt.value = undefined; loading.value = false; return; }
-  loading.value = true;
-  if (attempt.value?.id !== id) attempt.value = undefined;
-  try { attempt.value = await api<Attempt>(`/api/runs/${props.run.id}/attempts/${id}`, controller.signal); }
-  catch { if (!controller.signal.aborted) status.value = 'No se pudo cargar el intento'; }
-  finally { if (!controller.signal.aborted) loading.value = false; }
-}, { immediate: true });
-watch([tab, attemptId, () => props.stageId], async ([active, id], _, cleanup) => {
-  profile.value = undefined;
-  if (active !== 'Perfil') return;
-  const controller = new AbortController();
-  cleanup(() => controller.abort());
-  try {
-    profile.value = await api<Profile>(`/api/runs/${props.run.id}/profiles/${props.stageId}${id ? `?attempt=${id}` : ''}`, controller.signal);
-  } catch { if (!controller.signal.aborted) status.value = 'Perfil no disponible'; }
-}, { immediate: true });
-
-async function refreshLive() {
-  const target = visibleSession.value;
-  if (!target) { live.value = undefined; return; }
-  try {
-    const update = await getLive(target);
-    if (visibleSession.value?.sessionId === target.sessionId) live.value = update;
-  } catch { live.value = undefined; }
-}
-watch(visibleSession, refreshLive, { immediate: true });
-const subscription = frame?.plugin.on('factory.orca-status', event => {
-  if (event.sessionId === visibleSession.value?.sessionId) void refreshLive();
+const count = computed(() => matches.value.filter(p => p.index >= 0).length);
+const metadata = computed(() => {
+  const m = props.message ?? props.intervention?.output ?? props.intervention?.input;
+  const i = props.intervention, w = props.worker;
+  return [
+    ['Message ID', m?.id ?? w?.message], ['Run ID', m?.run ?? w?.run], ['Task ID', m?.task ?? w?.task],
+    ['Dispatch ID', m?.dispatch ?? w?.id], ['Sesión', i?.session ?? w?.terminal], ['Emisor', m?.from], ['Destinatario', m?.to],
+    ['Tipo', m?.type], ['Secuencia', m?.sequence], ['Creado', m?.at ? date(m.at) : undefined],
+    ['Entregado', m?.delivered ? date(m.delivered) : undefined], ['Modelo', w?.model ?? i?.model ?? m?.model],
+    ['Esfuerzo', w?.effort ?? i?.effort ?? m?.effort], ['Resultado', w?.outcome ?? (i?.functional ? labels[i.functional] : undefined)],
+    ['Estado técnico', w?.state ?? (i?.technical ? labels[i.technical] : undefined)],
+    ['Inicio del worker', w?.started ? date(w.started) : undefined], ['Fin del worker', w?.ended ? date(w.ended) : undefined],
+    ['Duración del worker', w?.started && w.ended ? duration(w.started, w.ended) : undefined],
+    ['Dispatch anterior', w?.retry], ['Dispatch padre', w?.parent],
+    ['Correlación', i?.confidence ? confidenceLabel[i.confidence] : w?.confidence ? confidenceLabel[w.confidence] : undefined],
+    ['Referencia de respuesta', m?.request ?? m?.thread],
+  ];
 });
-onUnmounted(() => subscription?.dispose());
-
-async function openSession(target = visibleSession.value) {
-  if (!frame || !target) return;
-  try {
-    const response = await frame.plugin.request<{ focused: boolean }>('factory.focus', target);
-    if (!response.focused) status.value = 'No se pudo enfocar la sesión en Orca';
-  } catch { status.value = 'La sesión no está disponible en este cliente'; }
+watch(() => [props.visible, props.intervention?.id, props.worker?.id, props.message?.id, props.desired], async () => {
+  tab.value = props.desired && tabs.value.includes(props.desired) ? props.desired : tabs.value[0];
+  selected.value = assigned.value[0]?.id;
+  raw.value = false; query.value = ''; feedback.value = '';
+  await nextTick();
+  if (props.visible && !dialog.value?.open) dialog.value?.showModal();
+  if (!props.visible && dialog.value?.open) dialog.value.close();
+}, { immediate: true });
+watch(query, () => { match.value = 0; });
+watch(tab, () => { query.value = ''; feedback.value = ''; });
+async function nextMatch() {
+  if (!count.value) return;
+  match.value = (match.value + 1) % count.value;
+  await nextTick();
+  dialog.value?.querySelector('mark.is-current')?.scrollIntoView({ block: 'center' });
 }
 async function copy() {
-  if (!text.value) return;
-  try { await navigator.clipboard.writeText(text.value); status.value = 'Contenido copiado'; }
-  catch { status.value = 'El portapapeles no está disponible en este panel'; }
-}
-async function download() {
-  if (!text.value) return;
-  try { await saveAs(text.value, `${props.stageId}-${attempt.value?.number ?? 1}-${tab.value.toLowerCase()}.md`); }
-  catch { status.value = 'No se pudo descargar el contenido'; }
-}
-function resize(delta: number) { width.value = Math.max(325, Math.min(720, width.value + delta)); }
-function drag(event: PointerEvent) {
-  const grip = event.currentTarget as HTMLElement;
-  grip.setPointerCapture(event.pointerId);
-  const start = event.clientX;
-  const initial = width.value;
-  grip.onpointermove = next => { width.value = Math.max(325, Math.min(720, initial + start - next.clientX)); };
-  grip.onlostpointercapture = () => { grip.onpointermove = null; };
+  if (reading.value === undefined) return;
+  try { await navigator.clipboard.writeText(reading.value); feedback.value = 'Contenido copiado'; }
+  catch { feedback.value = 'Portapapeles no disponible en este cliente'; }
 }
 </script>
 <template>
-  <aside class="inspector" aria-label="Detalle del agente" :style="{ '--drawer-width': width + 'px' }" @keydown.esc="emit('close')">
-    <button class="drawer-resize" aria-label="Redimensionar detalle" title="Redimensionar detalle" @pointerdown="drag" @keydown.left.prevent="resize(24)" @keydown.right.prevent="resize(-24)"><GripVertical :size="14" /></button>
-    <div class="drawer-heading"><div class="stage-icon"><component :is="agentIcon(definition.icon)" :size="20" /></div><div><h2>{{ definition.name }}</h2><StatusBadge v-if="stage" :status="stage.state" /></div><button class="icon-button" aria-label="Cerrar detalle" @click="emit('close')"><X :size="19" /></button></div>
-    <label v-if="stage?.attempts.length" class="attempt-picker">Intervención
-      <select :value="attemptId" aria-label="Intervención" @change="selected = ($event.target as HTMLSelectElement).value">
-        <option v-for="item in stage.attempts.slice().reverse()" :key="item.id" :value="item.id">Intento {{ item.number }}{{ item.result ? ' · ' + item.result : '' }}</option>
-      </select>
-    </label>
-    <nav class="drawer-tabs" aria-label="Información del agente">
-      <button v-for="item in tabs" :key="item" :aria-pressed="item === tab" @click="tab = item; status = ''">{{ item }}</button>
-    </nav>
-    <div class="drawer-body">
-      <p v-if="status" class="notice" role="status">{{ status }}</p>
-      <section v-if="tab === 'Entrada' || tab === 'Salida'">
-        <div class="section-heading"><h3>{{ tab === 'Entrada' ? 'Entrada recibida' : 'Salida producida' }}</h3>
-          <div v-if="text" class="drawer-actions">
-            <button class="icon-button" title="Copiar contenido" aria-label="Copiar contenido" @click="copy"><Clipboard :size="15" /></button>
-            <button class="icon-button" title="Descargar contenido" aria-label="Descargar contenido" @click="download"><Download :size="16" /></button>
-            <button class="icon-button" title="Expandir contenido" aria-label="Expandir contenido" @click="emit('expand', tab, text)"><Expand :size="15" /></button>
-          </div>
-        </div>
-        <div v-if="tab === 'Salida' && attempt?.result" class="stage-result" :data-result="attempt.result">{{ attempt.result }}</div>
-        <p v-if="tab === 'Salida' && attempt?.summary" class="output-summary">{{ attempt.summary }}</p>
-        <Markdown v-if="text" :source="text" /><p v-else class="muted">{{ loading ? 'Cargando…' : 'Contenido no disponible para esta intervención.' }}</p>
-        <ul v-if="files?.length" class="files"><li v-for="path in files" :key="path"><button class="text-button accent" @click="emit('file', path)">{{ path }} <ArrowUpRight :size="14" /></button></li></ul>
-      </section>
-      <section v-else-if="tab === 'Perfil'">
-        <h3>Instrucciones del agente</h3>
-        <template v-if="profile">
-          <p class="muted">{{ profile.pinned ? 'Revisión registrada' : 'Perfil actual' }} · <code>{{ profile.revision }}</code></p>
-          <p><code>{{ profile.path }}</code></p>
-          <p v-if="profile.skills?.length">{{ profile.skills.join(', ') }}</p>
-          <Markdown :source="profile.content" />
-        </template>
-        <p v-else-if="!status" class="muted">Buscando el perfil…</p>
-      </section>
-      <section v-else-if="tab === 'Actividad'">
-        <div v-for="human in interactions" :key="human.interactionId" class="request-card">
-          <h3>{{ human.response ? 'Respuesta confirmada' : 'Solicitud de intervención' }}</h3>
-          <p><strong>{{ human.question }}</strong></p>
-          <Markdown v-if="human.context" :source="human.context" />
-          <p v-if="human.reason">{{ human.reason }}</p>
-          <ul v-if="human.options?.length"><li v-for="option in human.options" :key="option">{{ option }}</li></ul>
-          <p v-if="human.recommendation"><strong>Recomendación. </strong>{{ human.recommendation }}</p>
-          <template v-if="human.response"><p>{{ human.response.answer }}</p><small>{{ human.response.actor }} · {{ date(human.response.respondedAt) }}</small></template>
-          <button v-else-if="live?.canFocus && human.interactionId === pendingHuman?.interactionId" class="button" @click="openSession()">Responder en Orca <ArrowUpRight :size="15" /></button>
-          <p v-else class="muted">Respondé en la sesión original.<template v-if="human.orca?.sessionId"> <code>{{ human.orca.sessionId }}</code></template></p>
-        </div>
-        <div v-if="attempt?.retry" class="request-card correction"><h3>Corrección desde {{ run.workflow.steps.find(step => step.id === attempt?.retry?.requestedBy)?.name }}</h3>
-          <p>{{ attempt.retry.reason }}</p>
-          <button class="text-button accent" @click="selected = attempt.retry.previousAttemptId">Ver intento anterior</button>
-        </div>
-        <h3>Cronología</h3>
-        <ol v-if="attempt?.activity.length" class="activity-list"><li v-for="(activity, index) in attempt.activity" :key="index"><time>{{ date(activity.at) }}</time><span>{{ activity.text }}</span></li></ol>
-        <p v-else class="muted">Sin actividad reportada.</p>
-      </section>
-      <section v-else>
-        <div class="section-heading"><h3>Datos de ejecución</h3><button v-if="live?.canFocus" class="button" @click="openSession()">Abrir sesión <ArrowUpRight :size="14" /></button></div>
-        <p v-if="live?.state" class="notice">Estado actual en Orca · {{ liveStates[live.state] ?? live.state }}</p>
-        <p v-else-if="orca?.sessionId && frame" class="muted">La sesión no está visible como terminal en este cliente.</p>
-        <dl class="execution-data"><div v-for="[name, value] in record" :key="name"><dt>{{ name }}</dt><dd>{{ value ?? unavailable }}</dd></div></dl>
-      </section>
+  <dialog ref="dialog" class="reader" :class="{ 'reader-expanded': expanded }" aria-labelledby="reader-title" @cancel.prevent="emit('close')">
+    <div class="reader-head">
+      <div><h2 id="reader-title">{{ title }}</h2><p v-if="from || to">{{ from }} → {{ to }}</p><p v-if="intervention">Intervención {{ intervention.number }} · {{ confidenceLabel[intervention.confidence] }}</p></div>
+      <div class="drawer-actions">
+        <button class="icon-button" :aria-label="expanded ? 'Restaurar panel' : 'Expandir panel'" @click="expanded = !expanded"><component :is="expanded ? Minimize : Expand" :size="16" /></button>
+        <button class="icon-button" aria-label="Cerrar detalle" @click="emit('close')"><X :size="18" /></button>
+      </div>
     </div>
-  </aside>
+    <nav class="drawer-tabs" aria-label="Detalle">
+      <button v-for="item in tabs" :key="item" :aria-pressed="item === tab" @click="tab = item">{{ item }}</button>
+    </nav>
+    <div class="reader-body">
+      <template v-if="tab === 'Metadatos'">
+        <dl class="execution-data"><div v-for="[key, value] in metadata" :key="key"><dt>{{ key }}</dt><dd>{{ value ?? 'No disponible' }}</dd></div></dl>
+        <section v-if="worker?.files?.length || worker?.report"><h3>Artefactos informados</h3><ul><li v-for="file in worker.files" :key="file"><code>{{ file }}</code></li><li v-if="worker.report"><code>{{ worker.report }}</code></li></ul></section>
+        <p v-if="message?.invalidPayload" class="notice">El payload no pudo interpretarse como JSON.</p>
+        <details v-if="message?.payload"><summary>Payload original</summary><pre class="raw-message">{{ message.payload }}</pre></details>
+      </template>
+      <template v-else-if="tab === 'Workers'">
+        <p v-if="!related.length" class="muted">Sin workers relacionados con evidencia suficiente.</p>
+        <button v-for="item in related" :key="item.id" class="worker-row" @click="emit('worker', item)"><span><strong>{{ item.title ?? item.id }}</strong><small>{{ item.model ?? item.provider ?? 'Modelo no disponible' }} · {{ item.confidence ? confidenceLabel[item.confidence] : 'Sin asociación' }}</small></span><StatusBadge :status="technicalState(item.state) ?? 'unknown'" /></button>
+      </template>
+      <template v-else>
+        <label v-if="tab === 'Conversación' && assigned.length" class="conversation-picker">Mensaje original <select v-model="selected">
+          <option v-for="item in assigned" :key="item.id" :value="item.id">{{ item.sequence ?? '—' }} · {{ item.subject || item.type }}</option>
+        </select></label>
+        <div v-if="reading !== undefined" class="reader-toolbar">
+          <label class="search"><Search :size="14" /><input v-model="query" type="search" maxlength="250" aria-label="Buscar dentro del mensaje" placeholder="Buscar en el mensaje"></label>
+          <button v-if="query" class="button" :disabled="!count" @click="nextMatch" aria-label="Siguiente coincidencia">{{ count ? match + 1 : 0 }}/{{ count }} <ChevronDown :size="14" /></button>
+          <button class="button" @click="raw = !raw">{{ raw ? 'Markdown' : 'Texto original' }}</button>
+          <button class="icon-button" aria-label="Copiar contenido" @click="copy"><Clipboard :size="15" /></button>
+        </div>
+        <p v-if="feedback" class="notice" role="status">{{ feedback }}</p>
+        <pre v-if="reading !== undefined && (query || raw)" class="raw-message"><template v-for="(part, index) in matches" :key="index"><mark v-if="part.index >= 0" :class="{ 'is-current': part.index === match }">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></pre>
+        <Markdown v-else-if="reading !== undefined" :source="reading" />
+        <p v-else class="empty-list">{{ tab === 'Salida' && ['running', 'delegated', 'waiting', 'human'].includes(intervention?.state ?? '') ? 'Salida pendiente.' : 'Contenido no recuperado de Orca.' }}</p>
+      </template>
+    </div>
+  </dialog>
 </template>
