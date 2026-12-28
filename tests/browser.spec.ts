@@ -90,3 +90,61 @@ test('el panel conectado conserva caché y se recupera en el mismo entorno', asy
   await page.evaluate(() => { (window as Window & { factoryMock?: { failed: boolean } }).factoryMock!.failed = false; });
   await expect(page.getByText('Caché · Servidor de prueba')).not.toBeVisible({ timeout: 8000 });
 });
+
+test('conserva la pestaña y el estado de lectura durante el polling', async ({ page }) => {
+  const data = demoData();
+  const original = JSON.stringify(data);
+  const qaOutput = data[0].messages.find(message => message.sequence === 119)!;
+  qaOutput.body += '\n\nEvidencia recibida en la primera actualización.';
+  const firstUpdate = JSON.stringify(data);
+  qaOutput.body += '\n\nEvidencia recibida en la segunda actualización.';
+  const secondUpdate = JSON.stringify(data);
+  await page.addInitScript(({ payloads, env }) => {
+    Object.assign(window, { orca: {
+      on: () => ({ dispose() {} }),
+      plugin: { async request(method: string, value: { revision: number }) {
+        if (method === 'factory.chunk') return payloads[value.revision - 1];
+        const revision = Number(document.documentElement.dataset.fixtureRevision ?? 1);
+        return {
+          environments: [{ env, stale: false, lastSync: Date.now(), partial: false, issues: [], messages: 10, bots: 6 }],
+          preferences: { coordinator: 'sf-orchestrator', retentionDays: 30 },
+          revision, chunks: 1, discoveryIssue: null, storageIssue: null,
+        };
+      } },
+    } });
+  }, { payloads: [original, firstUpdate, secondUpdate], env: data[0].env });
+  await page.clock.install();
+  await page.goto('/');
+  await page.getByRole('button', { name: /Validar integración y despliegue/ }).click();
+  await page.getByRole('article', { name: /sf-qa-engineer/ }).getByRole('button', { name: 'Entrada', exact: true }).click();
+  const drawer = page.getByRole('dialog');
+  const outputTab = drawer.getByRole('button', { name: 'Salida', exact: true });
+  const search = drawer.getByRole('searchbox', { name: 'Buscar dentro del mensaje' });
+  await outputTab.click();
+  await drawer.getByRole('button', { name: 'Texto original' }).click();
+  await search.fill('RESULTADO AL FINAL DEL MENSAJE');
+  const body = drawer.locator('.reader-body');
+  const scrollTop = await body.evaluate(element => {
+    element.scrollTop = 450;
+    return element.scrollTop;
+  });
+  expect(scrollTop).toBeGreaterThan(0);
+
+  await page.evaluate(() => { document.documentElement.dataset.fixtureRevision = '2'; });
+  await page.clock.runFor(5000);
+  await expect(drawer.getByText('Evidencia recibida en la primera actualización.', { exact: false })).toBeAttached();
+  await expect(outputTab).toHaveAttribute('aria-pressed', 'true');
+  await expect(search).toHaveValue('RESULTADO AL FINAL DEL MENSAJE');
+  await expect(drawer.getByRole('button', { name: 'Markdown', exact: true })).toBeVisible();
+  expect(await body.evaluate(element => element.scrollTop)).toBe(scrollTop);
+
+  const conversation = drawer.getByRole('button', { name: 'Conversación', exact: true });
+  await conversation.click();
+  const selector = drawer.getByRole('combobox', { name: 'Mensaje original' });
+  await selector.selectOption(qaOutput.id);
+  await page.evaluate(() => { document.documentElement.dataset.fixtureRevision = '3'; });
+  await page.clock.runFor(5000);
+  await expect(drawer.getByText('Evidencia recibida en la segunda actualización.')).toBeAttached();
+  await expect(conversation).toHaveAttribute('aria-pressed', 'true');
+  await expect(selector).toHaveValue(qaOutput.id);
+});

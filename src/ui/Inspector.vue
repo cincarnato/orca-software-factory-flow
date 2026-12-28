@@ -52,7 +52,13 @@ const metadata = computed(() => {
     ['Referencia de respuesta', m?.request ?? m?.thread],
   ];
 });
-watch(() => [props.visible, props.intervention?.id, props.worker?.id, props.message?.id, props.desired], async () => {
+watch([
+  () => props.visible,
+  () => props.intervention?.id,
+  () => props.worker?.id,
+  () => props.message?.id,
+  () => props.desired,
+], async () => {
   tab.value = props.desired && tabs.value.includes(props.desired) ? props.desired : tabs.value[0];
   selected.value = assigned.value[0]?.id;
   raw.value = false; query.value = ''; feedback.value = '';
